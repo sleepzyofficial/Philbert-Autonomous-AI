@@ -44,16 +44,41 @@ python -m philbert status
 
 ### Google Colab
 
-Open this notebook in Colab:
+Open a new notebook at [colab.research.google.com](https://colab.research.google.com) and run:
 
 ```python
-!git clone https://github.com/YOUR_USERNAME/philbert.git
-%cd philbert
+# Cell 1 — clone and install
+!git clone https://github.com/sleepzyofficial/Philbert-Autonomous-AI.git
+%cd Philbert-Autonomous-AI
 !pip install -r requirements.txt
-!python -m philbert &
 ```
 
-Replace `YOUR_USERNAME` with your actual GitHub username. After cloning, run the server cell and visit the public URL that Colab provides (you may need to add a tunnel/ngrok cell if you want remote access).
+```python
+# Cell 2 — start Philbert in the background
+import subprocess
+philbert_proc = subprocess.Popen(["python", "-m", "philbert", "ui"])
+print("Philbert started, PID:", philbert_proc.pid)
+```
+
+```python
+# Cell 3 — talk to him
+import requests
+print(requests.get("http://localhost:8765/api/status").json())
+print(requests.post("http://localhost:8765/api/send", json={"message": "hello"}).json())
+print(requests.get("http://localhost:8765/api/notifications").json())
+```
+
+```python
+# Cell 4 (optional) — expose the UI in your browser with a tunnel
+# Sign up free at dashboard.ngrok.com, get your authtoken, then:
+!pip install pyngrok
+from pyngrok import ngrok
+ngrok.set_auth_token("YOUR_NGROK_TOKEN")
+public_url = ngrok.connect(8765, "http")
+print("Philbert UI:", public_url)
+```
+
+Note: Colab disconnects after ~90 minutes idle (free tier), so keep the tab open or interact regularly.
 
 ## Requirements
 
