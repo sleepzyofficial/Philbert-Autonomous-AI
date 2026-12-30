@@ -66,15 +66,30 @@ class Philbert:
             try:
                 from openai import OpenAI
                 client = OpenAI(api_key=api_key, base_url=base_url)
+                recent_episodes = self.memory.episodic_recent(limit=6)
+                context_lines = [ep["content"] for ep in reversed(recent_episodes)]
+                context_str = "\n".join(context_lines)
+
+                active_goals = self.goal_manager.active_goals()
+                goals_str = "; ".join(f"{g.title} (priority {g.priority}, {g.progress:.0%})" for g in active_goals) if active_goals else "None"
+
+                system_prompt = (
+                    "You are Philbert, an autonomous AI system. You manage goals, monitor resources, "
+                    "and assist the user. Be helpful, intelligent, concise, and direct.\n"
+                    f"Active Goals: {goals_str}\n"
+                    f"Recent conversation/events:\n{context_str}"
+                )
+
                 response = client.chat.completions.create(
                     model=model,
                     messages=[
-                        {"role": "system", "content": "You are Philbert, an autonomous AI system. Be helpful, concise, and direct."},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": message}
                     ],
-                    max_tokens=500
+                    max_tokens=800
                 ]
                 reply = response.choices[0].message.content.strip()
+                self.memory.episodic_add(f"philbert reply: {reply}", tags=["conversation"])
                 return reply
             except Exception:
                 pass
