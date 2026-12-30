@@ -57,6 +57,28 @@ class Philbert:
         m = message.lower().strip()
         self.memory.episodic_add(f"inbound message: {message}", tags=["conversation"])
 
+        import os
+        api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("QWEN_API_KEY")
+        base_url = os.environ.get("OPENAI_BASE_URL") or os.environ.get("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-v1")
+        model = os.environ.get("PHILBERT_MODEL", "qwen-max")
+
+        if api_key:
+            try:
+                from openai import OpenAI
+                client = OpenAI(api_key=api_key, base_url=base_url)
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": "You are Philbert, an autonomous AI system. Be helpful, concise, and direct."},
+                        {"role": "user", "content": message}
+                    ],
+                    max_tokens=500
+                ]
+                reply = response.choices[0].message.content.strip()
+                return reply
+            except Exception:
+                pass
+
         greetings = ("hi", "hello", "hey", "yo", "greetings")
         if m in greetings:
             return "Hello! I'm Philbert. How can I help?"
