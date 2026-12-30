@@ -43,6 +43,9 @@ class Philbert:
         self.browser = WebBrowser()
         self.reasoning = ReasoningEngine(self, self.goal_manager, self.memory)
 
+        # Register executor handlers for LLM-driven actions
+        self._register_executor_handlers()
+
         # Wire up notifications
         self.communication.set_callback(self._on_notify)
         self.communication.set_respond_callback(self._on_respond)
@@ -87,7 +90,7 @@ class Philbert:
                         {"role": "user", "content": message}
                     ],
                     max_tokens=800
-                ]
+                )
                 reply = response.choices[0].message.content.strip()
                 self.memory.episodic_add(f"philbert reply: {reply}", tags=["conversation"])
                 return reply
@@ -124,6 +127,135 @@ class Philbert:
         # Log resource stats to short-term memory
         self.memory.short_term_put("resource_stats", stats)
 
+    def _register_executor_handlers(self):
+        """Register handlers that the LLM can invoke via the executor."""
+        self.executor.register_handler("browser_goto", self._handler_browser_goto)
+        self.executor.register_handler("browser_title", self._handler_browser_title)
+        self.executor.register_handler("goal_update", self._handler_goal_update)
+        self.executor.register_handler("goal_complete", self._handler_goal_complete)
+        self.executor.register_handler("goal_add", self._handler_goal_add)
+        self.executor.register_handler("memory_put", self._handler_memory_put)
+        self.executor.register_handler("memory_get", self._handler_memory_get)
+        self.executor.register_handler("memory_episodic_add", self._handler_memory_episodic_add)
+        self.executor.register_handler("self_improvement_propose", self._handler_self_improvement_propose)
+        self.executor.register_handler("self_improvement_test", self._handler_self_improvement_test)
+        self.executor.register_handler("self_improvement_apply", self._handler_self_improvement_apply)
+        self.executor.register_handler("system_status", self._handler_system_status)
+
+    # -- executor handlers --------------------------------------------------
+    def _handler_browser_goto(self, payload: dict) -> dict:
+        url = payload.get("url")
+        if not url:
+            return {"error": "url required"}
+        if not self.browser.is_available():
+            self.browser.start()
+        content = self.browser.goto(url)
+        return {"url": url, "content_length": len(content) if content else 0, "success": content is not None}
+
+    def _handler_browser_title(self, payload: dict) -> dict:
+        if not self.browser.is_available():
+            self.browser.start()
+        title = self.browser.get_title()
+        return {"title": title}
+
+    def _handler_goal_update(self, payload: dict) -> dict:
+        goal_id = payload.get("goal_id")
+        progress = payload.get("progress", 0.0)
+        note = payload.get("note")
+        if not goal_id:
+            return {"error": "goal_id required"}
+        ok = self.goal_manager.update_progress(goal_id, progress, note)
+        return {"success": ok}
+
+    def _handler_goal_complete(self, payload: dict) -> dict:
+        goal_id = payload.get("goal_id")
+        if not goal_id:
+            return {"error": "goal_id required"}
+        ok = self.goal_manager.complete_goal(goal_id)
+        return {"success": ok}
+
+    def _handler_goal_add(self, payload: dict) -> dict:
+        title = payload.get("title")
+        priority = payload.get("priority", 0.5)
+        if not title:
+            return {"error": "title required"}
+        goal = self.goal_manager.add_goal(title, priority)
+        return {"goal_id": goal.id, "title": goal.title}
+
+    def _handler_memory_put(self, payload: dict) -> dict:
+        key = payload.get("key")
+        value = payload.get("value")
+        layer = payload.get("layer", "short_term")
+        if key is None:
+            return {"error": "key required"}
+        if layer == "short_term":
+            self.memory.short_term_put(key, value)
+        elif layer == "long_term":
+            self.memory.long_term_put(key, value)
+        elif layer == "project":
+            self.memory.project_put(key, value)
+        else:
+            return {"error": f"unknown layer: {layer}"}
+        return {"success": True}
+
+    def _handler_memory_get(self, payload: dict) -> dict:
+        key = payload.get("key")
+        layer = payload.get("layer", "short_term")
+        if key is None:
+            return {"error": "key required"}
+        if layer == "short_term":
+            value = self.memory.short_term_get(key)
+        elif layer == "long_term":
+            value = self.memory.long_term_get(key)
+        elif layer == "project":
+            value = self.memory.project_get(key)
+        else:
+            return {"error": f"unknown layer: {layer}"}
+        return {"key": key, "value": value}
+
+    def _handler_memory_episodic_add(self, payload: dict) -> dict:
+        content = payload.get("content")
+        tags = payload.get("tags", [])
+        if not content:
+            return {"error": "content required"}
+        self.memory.episodic_add(content, tags)
+        return {"success": True}
+
+    def _handler_self_improvement_propose(self, payload: dict) -> dict:
+        path = payload.get("path")
+        new_content = payload.get("new_content")
+        if not path or new_content is None:
+            return {"error": "path and new_content required"}
+        record = self.self_improvement.propose_change(path, new_content)
+        return record
+
+    def _handler_self_improvement_test(self, payload: dict) -> dict:
+        path = payload.get("path")
+        new_content = payload.get("new_content")
+        if not path or new_content is None:
+            return {"error": "path and new_content required"}
+        ok = self.self_improvement.test_in_sandbox(path, new_content)
+        return {"success": ok}
+
+    def _handler_self_improvement_apply(self, payload: dict) -> dict:
+        change_id = payload.get("change_id")
+        new_content = payload.get("new_content")
+        verify = payload.get("verify", True)
+        if not change_id or new_content is None:
+            return {"error": "change_id and new_content required"}
+        ok = self.self_improvement.apply_if_verified(change_id, new_content, verify)
+        return {"success": ok}
+
+    def _handler_system_status(self, payload: dict) -> dict:
+        return {
+            "running": self.running,
+            "reasoning": self.reasoning.is_running(),
+            "executor": self.executor.is_running(),
+            "browser": self.browser.is_available(),
+            "goals": len(self.goal_manager.active_goals()),
+            "memory_episodic": len(self.memory.episodic_recent(limit=1000)),
+        }
+
     def start(self):
         """Start the autonomous Philbert system."""
         if self.running:
@@ -133,6 +265,7 @@ class Philbert:
         # Start background services
         self.resource_monitor.start()
         self.executor.start()
+        self.browser.start()
 
         # Initialize reasoning loop
         self.reasoning.start()

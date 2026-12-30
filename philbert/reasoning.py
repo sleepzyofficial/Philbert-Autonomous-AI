@@ -53,12 +53,17 @@ class ReasoningEngine:
         return self._running.is_set()
 
     # -- LLM reasoning ----------------------------------------------------
-    def _llm_decide(self, goal, available_tools: str) -> str:
-        """Use LLM to decide the next action for a goal."""
+    def _llm_decide(self, goal, available_tools: str) -> dict:
+        """Use LLM to decide the next action for a goal.
+
+        Returns a dict like {"action": "browser_goto", "args": {"url": ...}}.
+        Falls back to {"action": "no_llm"} or {"action": "error"}.
+        """
         if not self._api_key:
-            return "no_llm"
+            return {"action": "no_llm"}
 
         try:
+            import json
             from openai import OpenAI
             client = OpenAI(api_key=self._api_key, base_url=self._base_url)
 
@@ -68,8 +73,9 @@ class ReasoningEngine:
 
             system_prompt = (
                 "You are Philbert's autonomous reasoning engine. Given a goal and context, "
-                "decide the single best next action. Respond with ONLY the action name.\n"
-                f"Available tools: {available_tools}\n"
+                "decide the single best next action. Respond with ONLY a JSON object with keys "
+                "'action' and 'args'. Available tools: " + available_tools + ". "
+                "The 'args' key holds parameters for the action.\n"
                 f"Recent context:\n{context_str}"
             )
 
@@ -81,12 +87,22 @@ class ReasoningEngine:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                max_tokens=50,
+                max_tokens=200,
                 temperature=0.3
             )
-            return response.choices[0].message.content.strip()
+            text = response.choices[0].message.content.strip()
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and "action" in parsed:
+                action = parsed["action"]
+                args = parsed.get("args", {})
+                if not isinstance(args, dict):
+                    args = {}
+                return {"action": action, "args": args}
+            if isinstance(parsed, str):
+                return {"action": parsed}
+            return {"action": "error"}
         except Exception:
-            return "error"
+            return {"action": "error"}
 
     # -- single cycle -----------------------------------------------------
     def think(self) -> None:
@@ -99,19 +115,26 @@ class ReasoningEngine:
             self.memory.episodic_add(f"considering goal: {goal.title}", tags=["reasoning"])
 
             # Use LLM to decide next action
-            available = "browser, executor, goal_manager, memory, self_improvement"
-            action = self._llm_decide(goal, available)
-            self.memory.short_term_put("decided_action", action)
-            self.memory.episodic_add(f"decided action for '{goal.title}': {action}", tags=["reasoning"])
+            available = "browser_goto, browser_title, goal_update, goal_complete, goal_add, memory_put, memory_get, memory_episodic_add, self_improvement_propose, self_improvement_test, self_improvement_apply, system_status"
+            decision = self._llm_decide(goal, available)
+            self.memory.short_term_put("decided_action", decision)
+            self.memory.episodic_add(f"decided action for '{goal.title}': {decision.get('action')}", tags=["reasoning"])
 
     def act(self) -> None:
         """Execute the decided action via the executor."""
         current = self.memory.short_term_get("current_goal")
-        action = self.memory.short_term_get("decided_action")
-        if current is None or action is None:
+        decision = self.memory.short_term_get("decided_action")
+        if current is None or decision is None:
             return
-        self.memory.short_term_put("last_act", {"goal": current, "action": action})
-        # Actual execution delegated to executor loop; reasoning just decides
+
+        action = decision.get("action")
+        args = decision.get("args", {})
+
+        # Merge goal context into args
+        task_payload = {"goal_id": current.get("id"), **args}
+
+        task = self.philbert.executor.submit(action, task_payload)
+        self.memory.short_term_put("last_act", {"goal": current, "action": action, "args": args, "task_id": id(task)})
 
     # -- worker loop ------------------------------------------------------
     def _run(self) -> None:
